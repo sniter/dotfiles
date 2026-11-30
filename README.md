@@ -1,5 +1,18 @@
 # Dotfiles
 
+## Niri, DMS, and local scripts (GNU Stow)
+
+The `niri`, `dms`, and `local-bin` packages manage `~/.config/niri`,
+`~/.config/dms`, and `~/.local/bin`, respectively. From this repository:
+
+```shell
+stow --dotfiles -d available -t "$HOME" niri dms local-bin
+```
+
+On a new machine, move any existing files at those paths to a backup before
+stowing. Script executable permissions are preserved. Changes DMS writes to its
+settings or the Niri configuration are reflected in this repository.
+
 ## NixOS (Flakes)
 
 ### First-time setup

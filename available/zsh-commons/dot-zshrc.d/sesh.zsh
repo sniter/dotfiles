@@ -2,7 +2,7 @@
 
 sl(){
   sesh connect "$(
-  sesh list --icons | fzf-tmux -p 80%,70% \
+  sesh list -i -n | fzf --tmux center,80%,70% \
     --no-sort --ansi --border-label ' sesh ' --prompt '⚡  ' \
     --header '  ^a all ^t tmux ^g configs ^x zoxide ^d tmux kill ^f find' \
     --bind 'tab:down,btab:up' \
