@@ -1,257 +1,320 @@
-# Bluetooth-наушники Bose на FreeBSD: virtual_oss, PipeWire и XFCE
+# Bose Bluetooth A2DP on FreeBSD --- clean-install runbook
 
-> Практическая инструкция по настройке Bluetooth A2DP-наушников Bose на
-> ThinkPad под FreeBSD.
->
-> **Проверенная конфигурация:** FreeBSD 15.1-RELEASE-p7 (amd64),
-> PipeWire 1.6.9, XFCE, Bluetooth-устройство Bose.
->
-> Инструкция собрана по фактически выполненным шагам и проверкам. Имена
-> Bluetooth-служб, конфигурация `virtual_oss_bose` и способ подключения
-> A2DP зависят от конкретной системы; ниже не приводятся непроверенные
-> универсальные значения для них.
+Baseline: ThinkPad, Intel AX200 Bluetooth, FreeBSD 15.1-RELEASE-p7
+amd64, XFCE, PipeWire 1.6.9, WirePlumber 0.5.17, SPA OSS NG 0.9.12_1.
+This runbook reconstructs the successful configuration from the original
+troubleshooting session. The complete sequence has not yet been tested
+on a fresh installation.
 
-## 1. Итоговая схема
+## 1. Prepare the system
 
-Звуковой тракт для Bose:
+Install FreeBSD with the source distribution (`/usr/src`) if
+kernel-module work is anticipated. Ensure networking, a working XFCE
+session and an ordinary user with administrative access. Commands below
+assume a POSIX shell (`sh`) and configured `sudo`; if sudo is
+unavailable, install it as root and configure it with `visudo`, or
+perform administrative commands from a root shell.
 
-``` text
-Приложения (Brave, pw-play и др.)
-             |
-       PipeWire / PulseAudio API
-       WirePlumber, pipewire-pulse
-             |
-       sink: bose
-             |
-       /dev/dsp.bose
-             |
-       virtual_oss
-             |
-       Bluetooth A2DP
-             |
-       Bose headphones
+``` sh
+freebsd-version -kru
+pkg search -x '^(pipewire|wireplumber|pipewire-spa-oss-ng)'
+sudo pkg install pipewire wireplumber pipewire-spa-oss-ng pulseaudio
+sudo pkg install ffmpeg git xfce4-pulseaudio-plugin
 ```
 
-Встроенный звук остаётся доступен как `pcm0.play`, HDMI --- как
-`pcm1.play`. Скрипт `bose-autoswitch` переключает выход между `bose` и
-`pcm0.play` в зависимости от состояния наушников.
+  -----------------------------------------------------------------------
+  Package                             Purpose
+  ----------------------------------- -----------------------------------
+  pipewire                            Audio server, pw-play, pw-cli,
+                                      pw-top, pipewire-pulse
 
-## 2. Предпосылки и проверка Bluetooth A2DP
+  wireplumber                         Session and routing manager, wpctl
 
-Перед настройкой должны быть установлены и настроены Bluetooth-стек
-FreeBSD, сопряжение с наушниками и A2DP Source. В этой конфигурации
-SDP-поиск Bose показал сервис `Audio Source (0x110a)` и профиль
-`Advanced Audio Distribution (0x110d)`.
+  pipewire-spa-oss-ng                 FreeBSD OSS backend
 
-Проверить A2DP SDP-запись можно командой:
+  pulseaudio                          pactl and pacat diagnostic clients;
+                                      do not run its server in the final
+                                      configuration
+
+  ffmpeg                              Generate and convert test audio
+
+  git                                 Optional source and patch
+                                      management
+
+  xfce4-pulseaudio-plugin             XFCE volume panel
+  -----------------------------------------------------------------------
+
+If XFCE is not installed, `pkg install xfce` is a starting point;
+display server, graphics drivers, login and D-Bus configuration are
+outside this audio runbook. The original test used an already working
+desktop.
+
+On the tested FreeBSD 15.1 system, virtual_oss, Bluetooth utilities
+(hccontrol, hcsecd, sdpd, sdpcontrol, l2control, l2ping, hcidump), CUSE,
+cc, make, daemon and fetch were base-system components. Verify
+availability on a different release. Do not install the older SPA OSS
+backend alongside OSS NG without checking conflicts.
+
+## 2. Bluetooth discovery and pairing
+
+``` sh
+usbconfig
+kldstat
+sudo kldload ng_ubt
+sudo service bluetooth start ubt0
+sudo hccontrol -n ubt0hci inquiry
+sudo hccontrol -n ubt0hci read_bd_addr
+```
+
+Load/start only if not already loaded/started. The tested adapter was
+ubt0; substitute your actual adapter. FreeBSD devd normally starts
+Bluetooth on attachment. Put Bose in pairing mode. Record its remote
+address and the controller's local address separately.
+
+Add an entry to `/etc/bluetooth/hosts` (replace the example address with
+the actual headset address):
+
+``` text
+c8:7b:23:50:3a:f4 bose
+```
+
+``` sh
+sudo sysrc hcsecd_enable=YES sdpd_enable=YES
+sudo service hcsecd start
+sudo service sdpd start
+sudo l2ping -a bose -c 3
+sudo sdpcontrol -a bose search 0x110b
+```
+
+Expected remote service: Audio Sink (0x110b), AVDTP PSM 25. Pairing is a
+remaining reproducibility gap: the original headset already had a stored
+link key in `/var/db/hcsecd.keys`; the exact fresh pairing procedure was
+not recorded. Consult `man hcsecd`, `man hcsecd.conf` and the FreeBSD
+Handbook Bluetooth chapter
+(https://docs.freebsd.org/en/books/handbook/advanced-networking/#network-bluetooth).
+Configure authentication as appropriate for the headset and verify
+successful encrypted connection. Do not copy or publish old link keys or
+assume a fixed PIN. Discovery alone does not establish pairing.
+
+## 3. Advertise the local A2DP Source
+
+The headset answered SDP but ignored AVDTP DISCOVER until a local A2DP
+Source record was registered. The following helper was tested. It keeps
+its SDP session open so the record remains registered.
+
+Save as `a2dp_source.c` in a persistent working directory:
+
+``` c
+#include <sys/types.h>
+#include <bluetooth.h>
+#include <sdp.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    void *ss;
+    uint32_t handle;
+    bdaddr_t addr = {0};
+    sdp_audio_source_profile_t profile = {
+        .psm = 0x0019, .protover = 0x0103, .features = 0
+    };
+    ss = sdp_open_local(NULL);
+    if (ss == NULL) {
+        fprintf(stderr, "Cannot open SDP session\n");
+        return 1;
+    }
+    if (sdp_error(ss) != 0) {
+        fprintf(stderr, "SDP open: %s\n", strerror(sdp_error(ss)));
+        sdp_close(ss);
+        return 1;
+    }
+    if (sdp_register_service(ss, SDP_SERVICE_CLASS_AUDIO_SOURCE,
+        &addr, (const uint8_t *)&profile, sizeof(profile), &handle) != 0) {
+        fprintf(stderr, "SDP register: %s\n", strerror(sdp_error(ss)));
+        sdp_close(ss);
+        return 1;
+    }
+    printf("A2DP Source registered: 0x%08x\n", handle);
+    fflush(stdout);
+    for (;;) pause();
+}
+```
+
+``` sh
+cc -Wall -Wextra -O2 a2dp_source.c -o a2dp_source -lsdp -lbluetooth
+sudo ./a2dp_source
+```
+
+In another terminal:
 
 ``` sh
 sudo sdpcontrol -l search 0x110d
 ```
 
-В успешном результате присутствует
-`Advanced Audio Distribution (0x110d)`. Для рассматривавшегося
-устройства L2CAP PSM был `25`.
-
-Проверить открытые L2CAP-каналы:
+Expect local Audio Source (0x110a), A2DP profile (0x110d), PSM 25. Stop
+the foreground helper with Ctrl+C before starting its permanent service.
 
 ``` sh
-sudo l2control -a <BD_ADDR_НАУШНИКОВ> Read_Channel_List
+sudo install -o root -g wheel -m 0755 a2dp_source /usr/local/sbin/a2dp_source
 ```
 
-В тесте Bose были открыты два канала с PSM `25`. Адрес
-Bluetooth-устройства нужно подставить свой; не копируйте адрес из чужой
-системы.
-
-## 3. Исправление зависания CUSE
-
-### 3.1. Симптом
-
-При остановке `virtual_oss_bose` процесс `virtual_oss` иногда зависал в
-состоянии `D`. Служба оставалась в ожидании PID, `SIGTERM`/`SIGKILL` не
-помогали, а выгрузка `cuse.ko` могла зависать. В `/var/log/messages`
-также наблюдались сообщения `backend_bt: Could not open SDP` и ошибки
-согласования частоты/режима; сами по себе эти сообщения не объясняли
-зависание при закрытии.
-
-Проверенная версия системы:
-
-``` text
-15.1-RELEASE-p7
-```
-
-CUSE был загружен как модуль:
+Create `/usr/local/etc/rc.d/a2dp_source` as root:
 
 ``` sh
-kldstat -v | grep -i cuse
+#!/bin/sh
+# PROVIDE: a2dp_source
+# REQUIRE: sdpd hcsecd
+# KEYWORD: shutdown
+. /etc/rc.subr
+name="a2dp_source"
+rcvar="a2dp_source_enable"
+load_rc_config "$name"
+: ${a2dp_source_enable:="NO"}
+pidfile="/var/run/${name}.pid"
+command="/usr/sbin/daemon"
+procname="/usr/local/sbin/a2dp_source"
+command_args="-p ${pidfile} ${procname}"
+run_rc_command "$1"
 ```
-
-Исходный файл находился в:
-
-``` text
-/usr/src/sys/fs/cuse/cuse.c
-```
-
-### 3.2. Причина и исправление
-
-Для этой проблемы был применён upstream-патч FreeBSD:
-
--   Commit: `a46b8546b1c8cafc529024aa87ce82ceb7bf84cb`
--   PR: [FreeBSD PR
-    296291](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=296291)
--   Patch: [cgit
-    patch](https://cgit.freebsd.org/src/patch/?id=a46b8546b1c8cafc529024aa87ce82ceb7bf84cb)
-
-Патч исправляет утечку ссылки на CUSE server и объекта `cuse_client` в
-`cuse_client_open()`. В двух ошибочных ветках после добавления клиента в
-список `pcs->hcli` не выполнялась очистка. В результате ссылка на сервер
-оставалась удержанной; при завершении серверный поток мог бесконечно
-ждать уменьшения `pcs->refs` в `pause("W", hz)`.
-
-Суть исправления --- вызвать `cuse_client_free(pcc)` перед обоими
-ошибочными возвратами:
-
-``` c
-if (error != 0) {
-        cuse_client_free(pcc);
-        return (error);
-}
-
-if ((error = devfs_set_cdevpriv(pcc, &cuse_client_free)) != 0) {
-        cuse_client_free(pcc);
-        return (error);
-}
-```
-
-В исходнике также добавлен комментарий, поясняющий, что очистка
-освобождает клиент и уменьшает ссылку на сервер.
-
-**Важно:** это исправление относится к конкретной ошибке CUSE. Не
-следует считать, что оно устраняет любые возможные зависания Bluetooth
-или `virtual_oss`.
-
-### 3.3. Сборка модуля
-
-После применения патча модуль был успешно собран:
 
 ``` sh
-sudo make -C /usr/src/sys/modules/cuse
+sudo chmod 755 /usr/local/etc/rc.d/a2dp_source
+sudo sysrc a2dp_source_enable=YES
+sudo service a2dp_source start
+sudo sdpcontrol -l search 0x110d
 ```
 
-Файл сборки:
+Limitation: if sdpd restarts, restart the helper too; it does not
+automatically re-register.
 
-``` text
-/usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko
+## 4. Test virtual_oss directly
+
+``` sh
+sudo kldload cuse
+sudo virtual_oss -C 2 -c 2 -r 48000 -b 16 -s 40ms \
+    -R /dev/null -P /dev/bluetooth/bose -d dsp.bose
 ```
 
-Перед заменой штатного модуля нужно сохранить оригинал. В этой системе
-резервная копия называлась `/boot/kernel/cuse.ko.orig`.
+If CUSE is already loaded, skip kldload. Keep virtual_oss running in a
+separate terminal. Some `No frequency and mode match` messages were
+observed even with working audio; verify actual playback before treating
+them as fatal.
 
-Пример установки собранного модуля с сохранением оригинала (проверьте
-пути и наличие резервной копии перед выполнением):
+``` sh
+ls -l /dev/dsp.bose
+cat /dev/sndstat
+fetch -o /tmp/test.mp3 https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3
+ffmpeg -hide_banner -re -i /tmp/test.mp3 -vn -af volume=0.1 \
+    -ar 48000 -ac 2 -c:a pcm_s16le -f oss /dev/dsp.bose
+```
+
+Alternatively use a local music file. Lower headset volume first. Never
+test with full-amplitude random noise. Direct OSS playback was clean in
+the original session. Stop playback before stopping virtual_oss.
+
+## 5. CUSE fix --- conditional, not a routine installation step
+
+The original 15.1-RELEASE-p7 kernel had a CUSE reference leak:
+virtual_oss could hang in uninterruptible exit (`D`, wait channel `W`)
+even after SIGKILL. A reboot was required. The fix is FreeBSD PR 296291,
+stable/15 commit `a46b8546b1c8cafc529024aa87ce82ceb7bf84cb`.
+
+On a new image first inspect the source and release status. If the fix
+is already present, skip this entire section. Do not deliberately
+reproduce a kernel hang.
+
+``` sh
+freebsd-version -kru
+grep -E '^(REVISION|BRANCH)=' /usr/src/sys/conf/newvers.sh
+fetch -o /tmp/cuse-refcount.patch \
+ 'https://cgit.freebsd.org/src/patch/?id=a46b8546b1c8cafc529024aa87ce82ceb7bf84cb'
+cat /tmp/cuse-refcount.patch
+patch --dry-run -d /usr/src -p1 < /tmp/cuse-refcount.patch
+```
+
+Inspect `/usr/src/sys/fs/cuse/cuse.c`, especially `cuse_client_open()`.
+The fix calls `cuse_client_free(pcc)` on two error paths. A failed dry
+run is not permission to force the patch. Ensure sources and build
+configuration match the running kernel; the following was tested with
+the stock amd64 kernel and separate CUSE module only.
 
 ``` sh
 sudo cp -p /boot/kernel/cuse.ko /boot/kernel/cuse.ko.orig
-sudo install -m 555 \
-  /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko \
-  /boot/kernel/cuse.ko
-```
-
-В рассматриваемой системе контрольные суммы штатного и собранного
-модулей различались, после установки `/boot/kernel/cuse.ko` совпал по
-SHA256 с собранным модулем. Модуль был загружен после перезагрузки;
-`kldstat` показал `cuse.ko`.
-
-Проверки:
-
-``` sh
+sudo patch -b -d /usr/src -p1 < /tmp/cuse-refcount.patch
+sudo make -C /usr/src/sys/modules/cuse
+file /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko
+sudo install -S -o root -g wheel -m 0555 \
+ /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko /boot/kernel/cuse.ko
 sha256 /boot/kernel/cuse.ko /boot/kernel/cuse.ko.orig
-kldstat -v | grep -i cuse
+sudo shutdown -r now
 ```
 
-Не пытайтесь заменить или выгрузить используемый CUSE-модуль на
-работающей системе без понимания зависимостей. При обновлении
-FreeBSD/ядра проверьте, не был ли модуль заменён штатной версией.
-Храните патч и резервную копию отдельно.
+Do not overwrite an existing known-good backup. The object path may
+differ; verify it before installing. Keep a recovery boot option and
+backup. After reboot, load CUSE if needed. If rollback is necessary,
+restore the original module for the same kernel version and reboot.
+Updates may replace the patched module; never restore an old module into
+an incompatible kernel.
 
-## 4. Служба virtual_oss для Bose
+References: https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=296291 and
+https://cgit.freebsd.org/src/commit/?id=a46b8546b1c8cafc529024aa87ce82ceb7bf84cb
 
-Служба в этой системе называется `virtual_oss_bose`. Её запуск и
-проверка:
+## 6. Permanent virtual_oss service
+
+Stop any foreground virtual_oss instance first. Create
+`/usr/local/etc/rc.d/virtual_oss_bose` as root:
 
 ``` sh
-sudo service virtual_oss_bose onestart
-sudo service virtual_oss_bose status
-pgrep -laf virtual_oss
+#!/bin/sh
+# PROVIDE: virtual_oss_bose
+# REQUIRE: a2dp_source
+# KEYWORD: shutdown
+. /etc/rc.subr
+name="virtual_oss_bose"
+rcvar="virtual_oss_bose_enable"
+load_rc_config "$name"
+: ${virtual_oss_bose_enable:="NO"}
+: ${virtual_oss_bose_restart_delay:="5"}
+pidfile="/var/run/${name}.pid"
+child_pidfile="/var/run/${name}_child.pid"
+command="/usr/sbin/daemon"
+procname="/usr/sbin/daemon"
+command_args="-R ${virtual_oss_bose_restart_delay} \
+    -P ${pidfile} -p ${child_pidfile} \
+    -S -T ${name} -f \
+    /usr/sbin/virtual_oss \
+    -C 2 -c 2 -r 48000 -b 16 -s 40ms \
+    -R /dev/null -P /dev/bluetooth/bose -d dsp.bose"
+required_modules="cuse"
+run_rc_command "$1"
 ```
-
-Фактически использовавшаяся команда `virtual_oss`:
-
-``` text
-/usr/sbin/virtual_oss -C 2 -c 2 -r 48000 -b 16 -s 40ms \
-  -R /dev/null -P /dev/bluetooth/bose -d dsp.bose
-```
-
-После успешной проверки включили автозапуск:
 
 ``` sh
+sudo chmod 755 /usr/local/etc/rc.d/virtual_oss_bose
 sudo sysrc virtual_oss_bose_enable=YES
-```
-
-Обычный запуск после включения автозагрузки:
-
-``` sh
 sudo service virtual_oss_bose start
 sudo service virtual_oss_bose status
-```
-
-Устройство создаётся как `/dev/dsp.bose`. Проверить его наличие:
-
-``` sh
-ls -l /dev/dsp.bose
-```
-
-При штатной остановке служба удаляет устройство:
-
-``` sh
-sudo service virtual_oss_bose onestop
 pgrep -laf virtual_oss
-ls -l /dev/dsp.bose
 ```
 
-После остановки ожидается отсутствие процесса `virtual_oss` и устройства
-`/dev/dsp.bose`.
+The supervisor restarts a failed child after five seconds. Test
+stop/start with playback stopped first. After the CUSE fix, stopping
+during playback was also tested successfully. A device node alone does
+not prove a Bluetooth connection.
 
-### 4.1. Важная проверка остановки
+## 7. Configure PipeWire
 
-В ходе настройки была отдельно проверена остановка службы во время
-активного воспроизведения через Bose:
-
-``` sh
-pw-play --target=bose --volume=0.1 /tmp/test.mp3
-```
-
-В другом терминале:
-
-``` sh
-sudo service virtual_oss_bose onestop
-```
-
-В проверенном запуске служба завершилась примерно за пять секунд,
-`pgrep -laf virtual_oss` не показал процессов, а `/dev/dsp.bose` исчез.
-Это подтверждает успешность данного тестового сценария, но не является
-гарантией от всех возможных ошибок.
-
-## 5. Постоянный аудиоузел Bose в PipeWire
-
-В системе используется PipeWire 1.6.9. Каталог конфигурации был создан
-так:
+Run the following as your desktop user. Check `echo "$XDG_RUNTIME_DIR"`;
+it must point to a usable private runtime directory. The original XFCE
+session provided it automatically.
 
 ``` sh
 mkdir -p ~/.config/pipewire/pipewire.conf.d
 ```
 
-Файл `~/.config/pipewire/pipewire.conf.d/90-bose.conf`:
+Create `~/.config/pipewire/pipewire.conf.d/90-bose.conf`:
 
 ``` ini
 context.objects = [
@@ -269,92 +332,30 @@ context.objects = [
 ]
 ```
 
-Эта конфигурация создаёт в PipeWire выход `bose`, использующий
-`/dev/dsp.bose`.
-
-После запуска PipeWire проверка:
-
-``` sh
-wpctl status
-pactl list short sinks
-```
-
-В проверенной системе в списке выходов появились:
-
-``` text
-bose
-pcm0.play
-pcm1.play
-```
-
-Числовые ID PipeWire могут меняться после перезапуска. В скриптах и
-командах предпочтительнее использовать имя `bose` или
-`@DEFAULT_AUDIO_SINK@`, а не запоминать ID вроде `32` или `50`.
-
-Проверить воспроизведение:
+Start `pipewire` in a foreground terminal. WirePlumber started
+automatically in the tested package configuration. Check `wpctl status`.
+Expect Bose, Realtek and HDMI sinks. The OSS monitor did not
+automatically discover dsp.bose, hence the explicit adapter.
 
 ``` sh
 pw-play --target=bose --volume=0.1 /tmp/test.mp3
 ```
 
-Файл `/tmp/test.mp3` в тесте был заранее подготовлен. Если его нет,
-используйте собственный аудиофайл.
+Use the node name rather than a changing numeric ID. `pw-top` can
+display graph errors and rates. Native PipeWire playback was clean in
+testing.
 
-## 6. PipeWire и совместимость PulseAudio
+## 8. PulseAudio compatibility
 
-Пользовательская аудиосессия использует:
-
--   `pipewire`
--   `wireplumber`
--   `pipewire-pulse`
-
-Проверить процессы:
+Preserve any existing client configuration before editing. Add
+`autospawn = no` to `~/.config/pulse/client.conf` (create the directory
+if needed). Disable the original server's XDG startup:
 
 ``` sh
-pgrep -laf 'pipewire|wireplumber|pipewire-pulse'
+mkdir -p ~/.config/pulse ~/.config/autostart
 ```
 
-Проверить PulseAudio-совместимый интерфейс PipeWire:
-
-``` sh
-pactl info
-```
-
-Успешный результат в этой системе содержал:
-
-``` text
-Server Name: PulseAudio (on PipeWire 1.6.9)
-```
-
-Список выходов:
-
-``` sh
-pactl list short sinks
-```
-
-В проверенной конфигурации вывод выглядел примерно так:
-
-``` text
-32  bose       PipeWire  s32le 2ch 48000Hz  SUSPENDED
-50  pcm0.play  PipeWire  s32le 2ch 48000Hz  SUSPENDED
-52  pcm1.play  PipeWire  s32le 2ch 48000Hz  SUSPENDED
-```
-
-ID и состояние меняются. `SUSPENDED` при отсутствии активного потока ---
-нормальное состояние.
-
-### 6.1. Отключение XDG-автозапуска PulseAudio
-
-В системе обнаружен файл:
-
-``` text
-/usr/local/etc/xdg/autostart/pulseaudio.desktop
-```
-
-Он запускает `start-pulseaudio-x11`. Вместо удаления системного файла
-было создано пользовательское переопределение:
-
-`~/.config/autostart/pulseaudio.desktop`:
+Create `~/.config/autostart/pulseaudio.desktop`:
 
 ``` ini
 [Desktop Entry]
@@ -363,107 +364,114 @@ Name=Disable PulseAudio
 Hidden=true
 ```
 
-Это отключает соответствующую системную запись XDG Autostart для данного
-пользователя, не изменяя файл пакета.
-
-## 7. Автоматическое переключение Bose ↔ встроенный звук
-
-В системе уже имелся скрипт:
-
-``` text
-/usr/local/bin/bose-autoswitch
-```
-
-Он переключает текущий выход на `bose` при подключении Bose и на
-`pcm0.play` при отключении. Скрипт был запущен и проверен в реальной
-сессии.
-
-Проверить его наличие и процесс:
+If an original PulseAudio server is running, stop it with
+`pulseaudio --kill`. Verify `pgrep -x pulseaudio` is empty. Start
+`pipewire-pulse` in another foreground terminal.
 
 ``` sh
-ls -l /usr/local/bin/bose-autoswitch
-pgrep -laf bose-autoswitch
+pactl info
+pactl list short sinks
+pactl set-default-sink bose
 ```
 
-Запуск вручную:
+Expected server name: `PulseAudio (on PipeWire 1.6.9)` (version may
+differ). Expected sink names: `bose`, `pcm0.play`, `pcm1.play`. Test
+browser playback. SUSPENDED is normal for idle sinks.
+
+## 9. Automatic output switching
+
+Use the LOCAL controller address from `hccontrol read_bd_addr`, not the
+headset address. The tested controller address is shown below; replace
+it if necessary.
 
 ``` sh
-/usr/local/bin/bose-autoswitch
+l2control -a c0:3c:59:52:5b:24 Read_Channel_List
 ```
 
-В проверенной конфигурации при подключении наушников звук переключился
-на Bose, а при отключении возвращался на встроенный звук. Содержимое
-самого скрипта в ходе этой инструкции не менялось; если переносите
-настройку на другую машину, проверьте и адаптируйте его отдельно.
+Two OPEN channels with PSM 25 for bose indicated an active A2DP
+connection in this setup. Verify output with headphones on and off.
 
-## 8. Автозапуск аудиосессии в XFCE
-
-Для пользовательских файлов использовались:
-
-``` text
-~/.local/bin/
-~/.config/autostart/
-```
-
-Создать каталог скриптов:
-
-``` sh
-mkdir -p ~/.local/bin
-```
-
-Файл `~/.local/bin/audio-session-start`:
+Save the following as `bose-autoswitch`:
 
 ``` sh
 #!/bin/sh
+LOCAL_BT="c0:3c:59:52:5b:24"
+BT_HOST="bose"
+BT_SINK="bose"
+LOCAL_SINK="pcm0.play"
+INTERVAL=2
+previous=""
+while :; do
+    if channels=$(l2control -a "$LOCAL_BT" Read_Channel_List); then
+        state=$(printf '%s\n' "$channels" | awk -v host="$BT_HOST" '
+            $1 == host && $(NF-3) == 25 && $NF == "OPEN" {n++}
+            END {print (n >= 2 ? "CONNECTED" : "DISCONNECTED")}
+        ')
+        if [ "$state" != "$previous" ]; then
+            case "$state" in
+                CONNECTED) sink="$BT_SINK" ;;
+                DISCONNECTED) sink="$LOCAL_SINK" ;;
+            esac
+            if pactl set-default-sink "$sink"; then
+                printf '%s: %s -> %s\n' "$(date '+%H:%M:%S')" "$state" "$sink"
+                previous="$state"
+            fi
+        fi
+    fi
+    sleep "$INTERVAL"
+done
+```
 
-# Wait for virtual_oss Bose device
+``` sh
+sh -n bose-autoswitch
+sudo install -o root -g wheel -m 0755 bose-autoswitch /usr/local/bin/bose-autoswitch
+/usr/local/bin/bose-autoswitch
+```
+
+Test with music playing and toggle headset power. Existing browser
+streams followed the default sink in the tested WirePlumber
+configuration. This heuristic has no debounce and does not restore
+routing after a server restart unless the connection state changes;
+other applications may pin their own output.
+
+## 10. XFCE session startup
+
+Create `~/.local/bin/audio-session-start` with the original tested
+script:
+
+``` sh
+#!/bin/sh
 i=0
 while [ ! -c /dev/dsp.bose ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
 done
-
 [ -c /dev/dsp.bose ] || exit 1
 
-# Start PipeWire if not running
 if ! pgrep -u "$(id -u)" -x pipewire >/dev/null; then
     pipewire &
 fi
-
-# Wait for PipeWire
 i=0
 while ! pgrep -u "$(id -u)" -x pipewire >/dev/null && [ "$i" -lt 15 ]; do
     sleep 1
     i=$((i + 1))
 done
-
-# Start pipewire-pulse if not running
 if ! pgrep -u "$(id -u)" -x pipewire-pulse >/dev/null; then
     pipewire-pulse &
 fi
-
-# Start Bose autoswitch if not running
 if ! pgrep -u "$(id -u)" -f '/usr/local/bin/bose-autoswitch' >/dev/null; then
     /usr/local/bin/bose-autoswitch &
 fi
 ```
 
-Сделать исполняемым и проверить синтаксис:
+Create the parent directory first (`mkdir -p ~/.local/bin`), then:
 
 ``` sh
 chmod +x ~/.local/bin/audio-session-start
 sh -n ~/.local/bin/audio-session-start
 ```
 
-Проверка `sh -n` завершилась без ошибок.
-
-В этой проверенной конфигурации WirePlumber автоматически запускался
-вместе с PipeWire, поэтому отдельный запуск `wireplumber` в скрипт не
-добавлялся. После переноса на другую систему это поведение нужно
-проверить.
-
-Создать запись XFCE XDG Autostart ---
-`~/.config/autostart/audio-session.desktop`:
+Create `~/.config/autostart/audio-session.desktop`:
 
 ``` ini
 [Desktop Entry]
@@ -475,143 +483,85 @@ Terminal=false
 StartupNotify=false
 ```
 
-**Замените `/home/ilya` на свой домашний каталог**, если имя
-пользователя или путь отличаются.
+Replace the absolute home path with yours. The original reboot
+succeeded. Known limitations: the script aborts all audio startup if
+dsp.bose is absent after 30 seconds; process existence is not a
+readiness check; no explicit logout cleanup or locking is implemented.
+Test cold boot with headphones off. Do not assume this script is a
+general-purpose session supervisor.
 
-Скрипт ждёт появления `/dev/dsp.bose` до 30 секунд, затем запускает
-PipeWire, `pipewire-pulse` и `bose-autoswitch`, если они ещё не
-запущены. После настройки была выполнена перезагрузка, и автоматический
-запуск всей аудиосессии в XFCE успешно проверен.
+## 11. Keyboard shortcuts and panel
 
-Проверка после входа в XFCE:
+XFCE Settings \> Keyboard \> Application Shortcuts. Add each command and
+press the corresponding physical media key (XF86AudioRaiseVolume,
+XF86AudioLowerVolume, XF86AudioMute where recognized).
 
-``` sh
-pgrep -laf 'pipewire|wireplumber|pipewire-pulse|bose-autoswitch'
-sudo service virtual_oss_bose status
-wpctl status
-pactl info
-```
-
-## 9. Управление громкостью: клавиши и Mute
-
-Громкостью управляет `wpctl` из PipeWire. Использование
-`@DEFAULT_AUDIO_SINK@` позволяет менять громкость текущего устройства
-вывода, поэтому команды подходят и для Bose, и для встроенных динамиков
-после переключения.
-
-Проверить текущую громкость:
-
-``` sh
-wpctl get-volume @DEFAULT_AUDIO_SINK@
-```
-
-Увеличить на 5% с ограничением максимума 100%:
-
-``` sh
-wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
-```
-
-Уменьшить на 5%:
-
-``` sh
-wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
-```
-
-Переключить Mute:
-
-``` sh
-wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-```
-
-### 9.1. Привязка клавиш в XFCE
-
-Открой:
-
-**Settings → Keyboard → Application Shortcuts**
-
-Добавь команды и назначь на аппаратные клавиши ThinkPad:
-
-  Действие      Команда
+  Action        Command
   ------------- ----------------------------------------------------
-  Volume Up     `wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+`
-  Volume Down   `wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-`
-  Mute          `wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle`
+  Volume up     `wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+`
+  Volume down   `wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-`
+  Mute toggle   `wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle`
 
-При добавлении команды XFCE попросит нажать соответствующую клавишу.
-Физические сочетания Fn зависят от модели ThinkPad и настроек
-BIOS/клавиатуры; назначайте фактически распознаваемые системой клавиши,
-не полагаясь на универсальную нумерацию F-клавиш.
+`wpctl get-volume @DEFAULT_AUDIO_SINK@` displays current volume. The
+commands were tested in the terminal. The 100% cap prevents
+amplification beyond unity on volume-up. Physical Fn combinations vary
+by model.
 
-Команды `wpctl` были проверены в терминале. После назначения нужно
-отдельно проверить аппаратные клавиши, Mute и переключение между Bose и
-Realtek.
+Install `xfce4-pulseaudio-plugin` if not installed. Right-click panel \>
+Panel \> Add New Items \> PulseAudio Plugin. It uses pipewire-pulse. If
+the plugin handles media keys itself, disable its shortcut handling or
+remove duplicate XFCE shortcuts to avoid double adjustments. Final
+keyboard bindings and plugin behavior should be checked on the new
+installation.
 
-## 10. Апплет громкости XFCE
+## 12. Experiments and troubleshooting
 
-Для отображения уровня громкости и управления устройствами через панель
-XFCE используется плагин:
+-   Bluetooth: `sudo hcidump -i ubt0hci -t -x` shows SDP, L2CAP and
+    AVDTP traffic. Captures can contain link keys; redact before
+    sharing.
+-   SDP: remote sink search `sudo sdpcontrol -a bose search 0x110b`;
+    local source search `sudo sdpcontrol -l search 0x110d`.
+-   OSS: `cat /dev/sndstat`, `ls -l /dev/dsp.bose`,
+    `pgrep -laf virtual_oss`.
+-   PipeWire: `wpctl status`, `pw-top`, `pactl info`,
+    `pactl list short sinks`, `pactl list short sink-inputs`.
+-   Logs: `grep virtual_oss_bose /var/log/messages`.
+-   Original experiments compared 44.1/48 kHz and 4/10/20/40 ms
+    virtual_oss buffers. The final choice was 48 kHz / 40 ms. Direct OSS
+    was clean; native PulseAudio module-oss introduced occasional
+    interruptions even with larger buffers. PipeWire was the successful
+    replacement.
+-   Do not apply process-wide realtime priority with `rtprio` to
+    PulseAudio: this caused an XFCE freeze during testing.
+-   If experimenting with the original PulseAudio server, stop
+    pipewire-pulse first; never run both on the same socket. Restore the
+    final configuration afterwards.
 
-``` sh
-sudo pkg install xfce4-pulseaudio-plugin
-```
+## 13. Fresh-install acceptance checklist
 
-Добавление:
+-   [ ] Packages installed; versions recorded.
+-   [ ] Headset paired from scratch and encrypted connection verified.
+-   [ ] Local SDP Source and remote SDP Sink verified.
+-   [ ] Direct OSS playback works.
+-   [ ] CUSE fix already present or safely applied if required.
+-   [ ] RC services start and stop correctly.
+-   [ ] PipeWire detects all three outputs.
+-   [ ] Native and browser playback work without interruptions.
+-   [ ] Headset power cycle reconnects and switches active streams.
+-   [ ] Cold boot with headset on and off works.
+-   [ ] XFCE media keys and panel volume control work without
+    duplication.
+-   [ ] Logout/login and reboot tested.
 
-1.  Нажать правой кнопкой на панели XFCE.
-2.  Выбрать **Panel → Add New Items**.
-3.  Найти **PulseAudio Plugin**.
-4.  Нажать **Add**.
+## 14. Backup before reinstalling
 
-Плагин использует PulseAudio API; в этой конфигурации API предоставляет
-`pipewire-pulse`. После добавления проверьте отображение громкости, Mute
-и выбор устройства Bose/Realtek.
+Keep this runbook, helper C source, the two RC scripts, autoswitch
+script, `/etc/bluetooth/hosts`, relevant `/etc/rc.conf` settings,
+PipeWire drop-in, PulseAudio client configuration, XDG desktop entries
+and session script. Save the CUSE patch separately if needed. Do not
+reuse kernel binaries across versions or publish Bluetooth link keys.
 
-## 11. Итоговая проверка
-
-После перезагрузки и входа в XFCE:
-
--   [ ] `virtual_oss_bose` работает.
--   [ ] Существует `/dev/dsp.bose`.
--   [ ] Запущены PipeWire и WirePlumber.
--   [ ] Запущен `pipewire-pulse`.
--   [ ] `pactl info` показывает PulseAudio on PipeWire.
--   [ ] В `pactl list short sinks` присутствуют `bose`, `pcm0.play` и
-    `pcm1.play`.
--   [ ] Запущен `bose-autoswitch`.
--   [ ] При подключении Bose звук переключается на наушники.
--   [ ] При отключении Bose звук возвращается на встроенные динамики.
--   [ ] Volume Up и Volume Down изменяют громкость текущего выхода.
--   [ ] Mute выключает и восстанавливает звук.
--   [ ] Апплет XFCE показывает уровень и управляет громкостью.
-
-## 12. Файлы конфигурации, которые стоит сохранить
-
-``` text
-/usr/src/sys/fs/cuse/cuse.c
-/boot/kernel/cuse.ko.orig
-~/.config/pipewire/pipewire.conf.d/90-bose.conf
-~/.config/autostart/pulseaudio.desktop
-~/.config/autostart/audio-session.desktop
-~/.local/bin/audio-session-start
-/usr/local/bin/bose-autoswitch
-```
-
-Также сохраните сам патч CUSE и сведения о commit/PR. Не включайте
-собранный `cuse.ko` в обычные пользовательские dotfiles без учёта версии
-ядра: модуль должен соответствовать конкретной версии и сборке FreeBSD.
-
-------------------------------------------------------------------------
-
-## Примечания по воспроизводимости
-
-1.  Успешная проверка выполнена на FreeBSD 15.1-RELEASE-p7 amd64 с
-    PipeWire 1.6.9 и XFCE.
-2.  Названия служб, Bluetooth-адрес, параметры `virtual_oss`, пути и
-    скрипт `bose-autoswitch` могут отличаться на другой машине.
-3.  В ходе работы проверены запуск, воспроизведение, автоматическое
-    создание PipeWire sink и остановка `virtual_oss_bose` при активном
-    аудиопотоке.
-4.  Автоматический запуск после перезагрузки был проверен в XFCE.
-5.  Перед обновлением FreeBSD проверьте состояние CUSE-модуля:
-    обновление ядра или базовой системы может заменить локально
-    собранный модуль.
+The previous installation successfully rebooted into working audio. This
+expanded runbook includes the previously missing package list and full
+custom scripts, but fresh pairing, clean-install package dependencies
+and the entire sequence on a new image remain to be verified.
