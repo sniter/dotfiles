@@ -121,6 +121,7 @@
       <property name="cpu" type="empty">
         <property name="enabled" type="bool" value="false"/>
       </property>
+      <property name="timeout" type="uint" value="1600"/>
     </property>
     <property name="plugin-24" type="string" value="battery"/>
     <property name="plugin-25" type="string" value="cpugraph">

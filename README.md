@@ -13,6 +13,22 @@ On a new machine, move any existing files at those paths to a backup before
 stowing. Script executable permissions are preserved. Changes DMS writes to its
 settings or the Niri configuration are reflected in this repository.
 
+## Wallust and XFCE (GTK3)
+
+The `wallust` package generates Alacritty, tmux, Neovim, and GTK3 colors.
+Run `wls` to generate them from the current XFCE wallpaper, or run
+`wallust -s run /path/to/wallpaper` directly.
+
+GTK3 colors are written to `~/.config/gtk-3.0/gtk.css`. Wallust owns this file;
+customize `available/wallust/dot-config/wallust/templates/gtk3.css` instead.
+The CSS overrides Adwaita colors for widgets and the XFCE panel while retaining
+the theme's layout. Use the panel's system background style to allow the CSS
+background to show.
+
+Restart GTK3 applications to load regenerated CSS. Run `xfce4-panel -r` to
+restart the panel, or log out and back in to refresh the whole session.
+GTK2/GTK4 applications and XFWM window borders use separate themes.
+
 ## NixOS (Flakes)
 
 ### First-time setup

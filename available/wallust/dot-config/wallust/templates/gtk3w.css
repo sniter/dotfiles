@@ -1,0 +1,101 @@
+@define-color wallust_bg {{background}};
+@define-color wallust_fg {{foreground}};
+@define-color wallust_surface {{color0}};
+@define-color wallust_accent {{color4}};
+@define-color wallust_secondary {{color6}};
+@define-color wallust_border {{color8}};
+
+@define-color theme_bg_color @wallust_bg;
+@define-color theme_fg_color @wallust_fg;
+@define-color theme_base_color @wallust_surface;
+@define-color theme_text_color @wallust_fg;
+@define-color theme_selected_bg_color @wallust_accent;
+@define-color theme_selected_fg_color @wallust_bg;
+
+@define-color error_color {{color1}};
+@define-color success_color {{color2}};
+@define-color warning_color {{color3}};
+
+/* Windows */
+
+window.background {
+    background-color: @wallust_bg;
+    color: @wallust_fg;
+}
+
+/* Header bars */
+
+headerbar,
+.titlebar {
+    background-color: @wallust_surface;
+    background-image: none;
+    color: @wallust_fg;
+}
+
+/* Selection */
+
+selection,
+*:selected {
+    background-color: @wallust_accent;
+    color: @wallust_bg;
+}
+
+/* Menus */
+
+menu,
+.menu {
+    background-color: @wallust_bg;
+    color: @wallust_fg;
+}
+
+menuitem:hover {
+    background-color: @wallust_accent;
+    color: @wallust_bg;
+}
+
+/* Input fields */
+
+entry {
+    background-color: @wallust_surface;
+    color: @wallust_fg;
+}
+
+entry:focus {
+    border-color: @wallust_accent;
+}
+
+/* XFCE Panel */
+
+.xfce4-panel {
+    background-color: @wallust_bg;
+    background-image: none;
+    color: @wallust_fg;
+}
+
+.xfce4-panel button {
+    background-image: none;
+    color: @wallust_fg;
+}
+
+.xfce4-panel button:hover {
+    background-color: @wallust_surface;
+}
+
+.xfce4-panel button:checked {
+    background-color: @wallust_accent;
+    color: @wallust_bg;
+}
+
+/* Thunar */
+
+.thunar .sidebar {
+    background-color: @wallust_surface;
+    color: @wallust_fg;
+}
+
+/* Tooltips */
+
+tooltip {
+    background-color: @wallust_surface;
+    color: @wallust_fg;
+}

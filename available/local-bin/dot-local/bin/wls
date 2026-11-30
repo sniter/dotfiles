@@ -1,0 +1,19 @@
+#!/bin/sh
+
+wallpaper="$(xfconf-query -c xfce4-desktop -lv | grep last-image | awk '{print $2}')"
+
+reload_gtk() {
+    xfconf-query -c xsettings \
+        -p /Net/ThemeName -s Greybird
+
+    sleep 1
+
+    xfconf-query -c xsettings \
+        -p /Net/ThemeName -s Greybird-dark
+}
+
+if wallust -s run "$wallpaper"; then
+    tmux source-file ~/.config/tmux/colors.conf 2>/dev/null
+    reload_gtk
+    xfce4-panel --restart
+fi

@@ -31,3 +31,7 @@ configs:
     "trash:///":
       row: 2
       col: 0
+    "/home/ilya/OneDrive":
+      row: 3
+      col: 0
+      last_seen: 1796074136307804

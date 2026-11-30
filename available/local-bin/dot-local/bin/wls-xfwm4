@@ -1,0 +1,48 @@
+#!/bin/sh
+
+set -eu
+
+SOURCE="/usr/local/share/themes/Greybird-dark/xfwm4"
+TARGET="$HOME/.themes/Greybird-Wallust/xfwm4"
+PALETTE="$HOME/.cache/wallust/xfwm4-palette"
+
+[ -d "$SOURCE" ] || exit 1
+[ -f "$PALETTE" ] || exit 1
+
+. "$PALETTE"
+
+mkdir -p "$TARGET"
+
+# Recolor original XPM assets
+for file in "$SOURCE"/*.xpm; do
+    name=$(basename "$file")
+
+    awk \
+        -v bg="$background" \
+        -v surface="$surface" \
+        -v border="$border" \
+        -v accent="$accent" '
+        {
+            gsub(/#1D1F1F/, bg)
+            gsub(/#414343/, border)
+            gsub(/#3B3E3F/, surface)
+            gsub(/#19B1A2/, accent)
+            print
+        }
+    ' "$file" > "$TARGET/$name"
+done
+
+# Generate window manager settings
+sed \
+    -e "s/^active_text_color=.*/active_text_color=$foreground/" \
+    -e "s/^inactive_text_color=.*/inactive_text_color=$muted/" \
+    "$SOURCE/themerc" > "$TARGET/themerc"
+
+# Reload Xfwm4 theme
+xfconf-query -c xfwm4 \
+    -p /general/theme -s Greybird-dark
+
+sleep 0.3
+
+xfconf-query -c xfwm4 \
+    -p /general/theme -s Greybird-Wallust

@@ -1,0 +1,32 @@
+backend = "resized"
+color_space = "lab"
+palette = "dark"
+
+[templates.alacritty]
+template = "alacritty.toml"
+target = "~/.config/alacritty/colors.toml"
+
+[templates.tmux]
+template = "tmux.conf"
+target = "~/.config/tmux/colors.conf"
+
+[templates.neovim]
+template = "lazyvim.lua"
+target = "~/.config/nvim-lazy/lua/config/wallust-palette.lua"
+backend = "kmeans"
+color_space = "lch"
+palette = "darkcomp16"
+check_contrast = true
+saturation = 60
+
+# [templates.gtk3]
+# template = "gtk3.css"
+# target = "~/.config/gtk-3.0/gtk.css"
+
+[templates.gtk3]
+template = "gtk3.css"
+target = "~/.config/gtk-3.0/wallust.css"
+
+[templates.xfwm4_palette]
+template = "xfwm4-palette"
+target = "~/.cache/wallust/xfwm4-palette"

@@ -122,5 +122,7 @@
   "osdWorkspaceEnabled": true,
   "osdMediaPlaybackEnabled": true,
   "audioMono": false,
-  "audioShowStreamDevices": false
+  "audioShowStreamDevices": false,
+  "currentThemeName": "dynamic",
+  "currentThemeCategory": "dynamic"
 }

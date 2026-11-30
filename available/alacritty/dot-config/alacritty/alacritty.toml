@@ -1,6 +1,7 @@
 general.import = [
   # "~/.config/alacritty/themes/catppuccin-frappe.toml"
-  "~/.config/alacritty/dank-theme.toml",
+  # "~/.config/alacritty/dank-theme.toml",
+  "~/.config/alacritty/colors.toml",
 ]
 
 [env]

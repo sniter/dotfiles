@@ -1,0 +1,18 @@
+return {
+    base00 = "#312E2B",
+    base01 = "#56534F",
+    base02 = "#A5A897",
+    base03 = "#A5A897",
+    base04 = "#ECF0D8",
+    base05 = "#F8FAE9",
+    base06 = "#ECF0D8",
+    base07 = "#ECF0D8",
+    base08 = "#9170B5",
+    base09 = "#B4A19D",
+    base0A = "#B4A19D",
+    base0B = "#169F5B",
+    base0C = "#EAF2C1",
+    base0D = "#86B2BB",
+    base0E = "#ECA41C",
+    base0F = "#9170B5",
+}
