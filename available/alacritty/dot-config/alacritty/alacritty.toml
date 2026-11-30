@@ -37,5 +37,4 @@ bindings = [
   { key = "End", chars = "\u001b[F" },
 ]
 
-[terminal]
-shell = "/bin/zsh"
+# Use Alacritty's default: $SHELL or the user's login shell.

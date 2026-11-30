@@ -39,6 +39,9 @@ sudo nix-collect-garbage -d
 make ssh
 ```
 
+Works with GNU Make and BSD Make (including FreeBSD). To override the key comment,
+use `make ssh GIT_EMAIL=you@example.com`.
+
 Outputs public keys — paste each into the respective account settings:
 - GitHub: Settings → SSH and GPG keys → New SSH key
 - Codeberg: Settings → SSH / GPG Keys
