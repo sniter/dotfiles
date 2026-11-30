@@ -1,6 +1,6 @@
 general.import = [
   # "~/.config/alacritty/themes/catppuccin-frappe.toml"
-  "~/.config/alacritty/themes/dank-theme.toml",
+  "~/.config/alacritty/dank-theme.toml",
 ]
 
 [env]
@@ -35,6 +35,7 @@ bindings = [
   # {key = "Escape", mods = "Control|Shift", mode = "", action="ToggleViMode"},
   { key = "Home", chars = "\u001b[H" },
   { key = "End", chars = "\u001b[F" },
+  # Use Alacritty's default: $SHELL or the user's login shell.
+  { key = "Return", mods = "Shift", chars = "\u001b\r" },
 ]
 
-# Use Alacritty's default: $SHELL or the user's login shell.
