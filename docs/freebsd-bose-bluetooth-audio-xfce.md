@@ -1,110 +1,141 @@
-# Bose Bluetooth A2DP on FreeBSD --- clean-install runbook
+# FreeBSD Bose A2DP — step-by-step installation from scratch
 
-Baseline: ThinkPad, Intel AX200 Bluetooth, FreeBSD 15.1-RELEASE-p7
-amd64, XFCE, PipeWire 1.6.9, WirePlumber 0.5.17, SPA OSS NG 0.9.12_1.
-This runbook reconstructs the successful configuration from the original
-troubleshooting session. The complete sequence has not yet been tested
-on a fresh installation.
+**Target:** FreeBSD 15.1-RELEASE-p7 amd64, ThinkPad Intel AX200, XFCE, Bose A2DP. Start with a bootable FreeBSD installation, network access and a working XFCE desktop. Desktop installation and graphics drivers are outside this guide. Select the source distribution during OS installation if a kernel fix is needed.
 
-## 1. Prepare the system
+**Evidence:** A second installation verified fresh legacy pairing, direct OSS playback, rebuilt CUSE module, service stop/start, PipeWire playback, PulseAudio protocol compatibility, active-stream switching in both directions, and successful startup after reboot (reported by the user). The home directory retained configuration files; their creation commands were validated on the first installation, not recreated on the second. Commands grouped in blocks must be executed individually.
 
-Install FreeBSD with the source distribution (`/usr/src`) if
-kernel-module work is anticipated. Ensure networking, a working XFCE
-session and an ordinary user with administrative access. Commands below
-assume a POSIX shell (`sh`) and configured `sudo`; if sudo is
-unavailable, install it as root and configure it with `visudo`, or
-perform administrative commands from a root shell.
+## 0. Conventions and architecture
 
-``` sh
+Run commands as the desktop user unless prefixed with `sudo`. If sudo is missing, use `su -` to install `sudo` and configure access with `visudo`. Use `sh` for the commands below, even if your interactive shell is zsh. Run one command at a time; stop at any unexpected result. Do not copy the example Bluetooth addresses blindly.
+
+Audio path: applications → PipeWire (native or pipewire-pulse) → OSS NG adapter → /dev/dsp.bose → virtual_oss → Bluetooth A2DP. WirePlumber manages routing. The local SDP helper advertises A2DP Source. The autoswitch script selects Bose or the built-in speakers.
+
+## 1. Install and inventory packages
+
+
+```sh
 freebsd-version -kru
-pkg search -x '^(pipewire|wireplumber|pipewire-spa-oss-ng)'
-sudo pkg install pipewire wireplumber pipewire-spa-oss-ng pulseaudio
-sudo pkg install ffmpeg git xfce4-pulseaudio-plugin
+uname -m
+sudo pkg update
+sudo pkg install pipewire wireplumber pipewire-spa-oss-ng
+sudo pkg install ffmpeg
+sudo pkg install virtual_oss_bluetooth
+# Required backend: /usr/local/lib/virtual_oss/voss_bt.so
+command -v pactl
+command -v pipewire-pulse
+command -v wpctl
 ```
+Core packages: pipewire (server and native clients), wireplumber (policy and wpctl), pipewire-spa-oss-ng (FreeBSD OSS backend). ffmpeg is for the direct OSS test; git is optional for source management. Install the XFCE panel plugin later. Do not install the older OSS backend alongside NG.
 
-  -----------------------------------------------------------------------
-  Package                             Purpose
-  ----------------------------------- -----------------------------------
-  pipewire                            Audio server, pw-play, pw-cli,
-                                      pw-top, pipewire-pulse
+**PulseAudio decision:** the tested autoswitch uses pactl, not the PulseAudio server. If pactl is missing, inspect package availability and install the client-providing package (on the tested system this was `pulseaudio`). This is necessary for the exact tested script, not for PipeWire itself. A wpctl-only rewrite has not been validated. Do not start the PulseAudio daemon.
 
-  wireplumber                         Session and routing manager, wpctl
+```sh
+pkg info pipewire wireplumber pipewire-spa-oss-ng
+pkg info -l pipewire-spa-oss-ng
+command -v virtual_oss hccontrol hcsecd sdpd sdpcontrol l2control l2ping cc make
+# Optional diagnostic: pkg search hcidump
+# Only if pactl is missing:
+sudo pkg install pulseaudio
+command -v pactl
+pkg which "$(command -v pactl)"
+```
+Expected: all required executables resolve. The Bluetooth tools, virtual_oss and compiler were base-system components on 15.1. OSS NG supplies libspa_freebsd_oss.so and PipeWire/WirePlumber OSS configuration. Check actual package file lists rather than assuming a different release has the same layout.
 
-  pipewire-spa-oss-ng                 FreeBSD OSS backend
+## 2. Initialize Bluetooth and perform fresh pairing
 
-  pulseaudio                          pactl and pacat diagnostic clients;
-                                      do not run its server in the final
-                                      configuration
-
-  ffmpeg                              Generate and convert test audio
-
-  git                                 Optional source and patch
-                                      management
-
-  xfce4-pulseaudio-plugin             XFCE volume panel
-  -----------------------------------------------------------------------
-
-If XFCE is not installed, `pkg install xfce` is a starting point;
-display server, graphics drivers, login and D-Bus configuration are
-outside this audio runbook. The original test used an already working
-desktop.
-
-On the tested FreeBSD 15.1 system, virtual_oss, Bluetooth utilities
-(hccontrol, hcsecd, sdpd, sdpcontrol, l2control, l2ping, hcidump), CUSE,
-cc, make, daemon and fetch were base-system components. Verify
-availability on a different release. Do not install the older SPA OSS
-backend alongside OSS NG without checking conflicts.
-
-## 2. Bluetooth discovery and pairing
-
-``` sh
-usbconfig
-kldstat
-sudo kldload ng_ubt
-sudo service bluetooth start ubt0
-sudo hccontrol -n ubt0hci inquiry
+```sh
+hccontrol read_node_list
 sudo hccontrol -n ubt0hci read_bd_addr
 ```
+Expected HCI node: `ubt0hci`. Local controller address on this machine: `c0:3c:59:52:5b:24`. If missing, inspect `usbconfig`, `kldstat` and `dmesg`; devd normally initializes the USB adapter. Manual initialization is hardware-dependent and was not needed on the second installation.
 
-Load/start only if not already loaded/started. The tested adapter was
-ubt0; substitute your actual adapter. FreeBSD devd normally starts
-Bluetooth on attachment. Put Bose in pairing mode. Record its remote
-address and the controller's local address separately.
+Physically put Bose in discoverable/pairing mode (consult the headset controls; exact model is not established). Run:
 
-Add an entry to `/etc/bluetooth/hosts` (replace the example address with
-the actual headset address):
-
-``` text
-c8:7b:23:50:3a:f4 bose
+```sh
+sudo hccontrol -n ubt0hci inquiry
 ```
+Expected: remote BD_ADDR, Page Scan Rep Mode, Page Scan Period Mode, Page Scan Mode, Class, Clock offset, and `Inquiry complete. Status: No error [00]`. An empty inquiry is not successful discovery. The tested remote address is `c8:7b:23:50:3a:f4`.
 
-``` sh
-sudo sysrc hcsecd_enable=YES sdpd_enable=YES
-sudo service hcsecd start
-sudo service sdpd start
+```sh
+sudo hccontrol -n ubt0hci remote_name_request c8:7b:23:50:3a:f4
+cat /etc/bluetooth/hosts
+```
+Expected remote name on this headset: `Peldbikses`. If no alias exists, append once (adapt the address):
+
+```sh
+printf '\nc8:7b:23:50:3a:f4\tbose\n' | sudo tee -a /etc/bluetooth/hosts
+cat /etc/bluetooth/hosts
 sudo l2ping -a bose -c 3
+sudo service hcsecd status
+sudo service hcsecd onestart
 sudo sdpcontrol -a bose search 0x110b
 ```
+Start hcsecd only if not running. Expect three echo replies and remote Audio Sink 0x110b, AVDTP PSM 25, version 1.3. Neither proves pairing. The short alias also avoids a device-name-length error in virtual_oss.
 
-Expected remote service: Audio Sink (0x110b), AVDTP PSM 25. Pairing is a
-remaining reproducibility gap: the original headset already had a stored
-link key in `/var/db/hcsecd.keys`; the exact fresh pairing procedure was
-not recorded. Consult `man hcsecd`, `man hcsecd.conf` and the FreeBSD
-Handbook Bluetooth chapter
-(https://docs.freebsd.org/en/books/handbook/advanced-networking/#network-bluetooth).
-Configure authentication as appropriate for the headset and verify
-successful encrypted connection. Do not copy or publish old link keys or
-assume a fixed PIN. Discovery alone does not establish pairing.
+Inspect `/etc/bluetooth/hcsecd.conf`; preserve its default entry and add the following device block exactly once. If a Bose entry already exists, edit it instead.
 
-## 3. Advertise the local A2DP Source
+```sh
+sudo tee -a /etc/bluetooth/hcsecd.conf >/dev/null <<'EOF'
 
-The headset answered SDP but ignored AVDTP DISCOVER until a local A2DP
-Source record was registered. The following helper was tested. It keeps
-its SDP session open so the record remains registered.
+device {
+    bdaddr c8:7b:23:50:3a:f4;
+    name "Bose";
+    key nokey;
+    pin "0000";
+}
+EOF
+```
+The explicit entry is essential: hcsecd's Link_Key_Notification handler requires an exact configured address to retain the key. The tested Bose uses legacy PIN 0000; this is not a universal Bluetooth PIN. `pin nopin` failed with negative PIN replies. Do not copy or publish actual link keys.
 
-Save as `a2dp_source.c` in a persistent working directory:
+```sh
+sudo service hcsecd onerestart
+sudo hccontrol -n ubt0hci write_authentication_enable 1
+```
+Put Bose in pairing mode again. If stale pairing state prevents pairing, clear the headset pairing list using its own controls (this removes other saved pairings). Run a fresh inquiry:
 
-``` c
+```sh
+sudo hccontrol -n ubt0hci inquiry
+```
+Use the actual scan parameters and clock offset from that inquiry. Example from the successful test (offset is NOT a constant):
+
+```sh
+sudo hccontrol -n ubt0hci create_connection bose 0xcc18 1 0 0x796d 1
+```
+Expected: BD_ADDR bose, Connection handle 256 (may vary), Encryption mode Disabled [0]. This is not a claim of encrypted transport. Confirm key generation:
+
+```sh
+sudo grep -i hcsecd /var/log/debug.log | tail -n 25
+```
+Expected sequence: Link_Key_Request, matching Bose key does not exist, negative key reply, PIN_Code_Request, matching Bose PIN exists, Sending PIN_Code_Reply, Link_Key_Notification, Updating link key for entry Bose.
+
+```sh
+sudo service hcsecd onerestart
+sudo grep -i 'Restored link key' /var/log/debug.log | tail -n 5
+sudo hccontrol -n ubt0hci write_authentication_enable 0
+```
+Expected: restored link key for Bose. hcsecd writes keys on shutdown/reload; an absent file while running is not proof of failure. Controller stored keys are not the same as host keys. Do not print `/var/db/hcsecd.keys`. If authentication fails, inspect `/var/log/debug.log` (check `/etc/syslog.conf` for debug routing). `hccontrol authentication_requested` is not supported on this installation. Do not proceed to A2DP until pairing succeeds.
+
+```sh
+sudo service sdpd status
+sudo service sdpd onestart
+sudo sdpcontrol -l search 0x110d
+```
+Start only if not running. On the fresh installation the local query returned no record. Continue with the helper in the next section.
+
+## 3. Build and install the local SDP helper
+
+Bose previously ignored AVDTP DISCOVER until the local SDP Source was registered. The helper holds the registration alive. Save the source persistently, not in /tmp.
+
+```sh
+sudo mkdir -p /usr/local/src/a2dp_source
+cd /usr/local/src/a2dp_source
+sudo mkdir -p /usr/local/etc/rc.d
+```
+
+Create `/usr/local/src/a2dp_source/a2dp_source.c` with the following command. The heredoc is quoted deliberately to preserve shell variables.
+
+```sh
+sudo tee /usr/local/src/a2dp_source/a2dp_source.c >/dev/null <<'EOF'
 #include <sys/types.h>
 #include <bluetooth.h>
 #include <sdp.h>
@@ -137,32 +168,32 @@ int main(void) {
         return 1;
     }
     printf("A2DP Source registered: 0x%08x\n", handle);
+    printf("Press Ctrl+C to unregister\n");
     fflush(stdout);
     for (;;) pause();
 }
+EOF
 ```
 
-``` sh
-cc -Wall -Wextra -O2 a2dp_source.c -o a2dp_source -lsdp -lbluetooth
-sudo ./a2dp_source
+```sh
+sudo cc -Wall -Wextra -O2 /usr/local/src/a2dp_source/a2dp_source.c -o /usr/local/src/a2dp_source/a2dp_source -lsdp -lbluetooth
+sudo /usr/local/src/a2dp_source/a2dp_source
 ```
-
 In another terminal:
 
-``` sh
+```sh
 sudo sdpcontrol -l search 0x110d
 ```
+Gate: local Audio Source 0x110a, A2DP profile 0x110d, PSM 25. Check headers with `ls -l /usr/include/bluetooth.h /usr/include/sdp.h` before compiling. Keep the helper alive for the direct OSS test, or replace it with the permanent service below. Never run both simultaneously. The second installation tested the foreground helper first and installed the service after the CUSE rebuild. Stop foreground helper with Ctrl+C before starting the permanent service.
 
-Expect local Audio Source (0x110a), A2DP profile (0x110d), PSM 25. Stop
-the foreground helper with Ctrl+C before starting its permanent service.
-
-``` sh
-sudo install -o root -g wheel -m 0755 a2dp_source /usr/local/sbin/a2dp_source
+```sh
+sudo install -o root -g wheel -m 0755 /usr/local/src/a2dp_source/a2dp_source /usr/local/sbin/a2dp_source
 ```
 
-Create `/usr/local/etc/rc.d/a2dp_source` as root:
+Create `/usr/local/etc/rc.d/a2dp_source` with the following command. The heredoc is quoted deliberately to preserve shell variables.
 
-``` sh
+```sh
+sudo tee /usr/local/etc/rc.d/a2dp_source >/dev/null <<'EOF'
 #!/bin/sh
 # PROVIDE: a2dp_source
 # REQUIRE: sdpd hcsecd
@@ -177,96 +208,97 @@ command="/usr/sbin/daemon"
 procname="/usr/local/sbin/a2dp_source"
 command_args="-p ${pidfile} ${procname}"
 run_rc_command "$1"
+EOF
 ```
 
-``` sh
+```sh
 sudo chmod 755 /usr/local/etc/rc.d/a2dp_source
+sh -n /usr/local/etc/rc.d/a2dp_source
+# Permissions are now set; continue with service configuration.
+sudo sysrc hcsecd_enable=YES
+sudo sysrc sdpd_enable=YES
 sudo sysrc a2dp_source_enable=YES
 sudo service a2dp_source start
 sudo sdpcontrol -l search 0x110d
+sudo service a2dp_source status
 ```
+Gate: service running and local SDP record present. Restart helper if sdpd restarts; it does not reconnect automatically.
 
-Limitation: if sdpd restarts, restart the helper too; it does not
-automatically re-register.
+## 4. Direct OSS playback (before PipeWire)
 
-## 4. Test virtual_oss directly
 
-``` sh
+```sh
 sudo kldload cuse
-sudo virtual_oss -C 2 -c 2 -r 48000 -b 16 -s 40ms \
+sudo /usr/sbin/virtual_oss -C 2 -c 2 -r 48000 -b 16 -s 40ms \
     -R /dev/null -P /dev/bluetooth/bose -d dsp.bose
 ```
+Skip kldload if already loaded. Keep virtual_oss in the foreground. In a second terminal lower headset volume and run:
 
-If CUSE is already loaded, skip kldload. Keep virtual_oss running in a
-separate terminal. Some `No frequency and mode match` messages were
-observed even with working audio; verify actual playback before treating
-them as fatal.
-
-``` sh
+```sh
 ls -l /dev/dsp.bose
 cat /dev/sndstat
 fetch -o /tmp/test.mp3 https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3
-ffmpeg -hide_banner -re -i /tmp/test.mp3 -vn -af volume=0.1 \
+ffmpeg -hide_banner -re -i /tmp/test.mp3 -vn -af volume=0.3 \
     -ar 48000 -ac 2 -c:a pcm_s16le -f oss /dev/dsp.bose
 ```
+Gate: audible clean music, not merely an existing device node. Six frequency/mode mismatch warnings were nonfatal in the original session. If no sound, verify local and remote SDP, pairing and L2CAP; use `sudo hcidump -i ubt0hci -t -x` if necessary (captures may contain secrets). Do not use loud white noise. Stop playback then Ctrl+C virtual_oss. Verify `pgrep -laf virtual_oss` and `ls -l /dev/dsp.bose` show no remaining instance/device. If hung in D/W, reboot and continue with the CUSE fix in step 5.
 
-Alternatively use a local music file. Lower headset volume first. Never
-test with full-amplitude random noise. Direct OSS playback was clean in
-the original session. Stop playback before stopping virtual_oss.
+## 5. CUSE reference-count fix and module rebuild
 
-## 5. CUSE fix --- conditional, not a routine installation step
+PR 296291, stable/15 commit `a46b8546b1c8cafc529024aa87ce82ceb7bf84cb`. The first installation required patching; the second already had the fixed source but still had the old binary module. **Fixed source does not imply a fixed installed module.** Stop playback before proceeding. Reboot after installation; do not unload a stuck CUSE module.
 
-The original 15.1-RELEASE-p7 kernel had a CUSE reference leak:
-virtual_oss could hang in uninterruptible exit (`D`, wait channel `W`)
-even after SIGKILL. A reboot was required. The fix is FreeBSD PR 296291,
-stable/15 commit `a46b8546b1c8cafc529024aa87ce82ceb7bf84cb`.
-
-On a new image first inspect the source and release status. If the fix
-is already present, skip this entire section. Do not deliberately
-reproduce a kernel hang.
-
-``` sh
+```sh
 freebsd-version -kru
 grep -E '^(REVISION|BRANCH)=' /usr/src/sys/conf/newvers.sh
-fetch -o /tmp/cuse-refcount.patch \
- 'https://cgit.freebsd.org/src/patch/?id=a46b8546b1c8cafc529024aa87ce82ceb7bf84cb'
+fetch -o /tmp/cuse-refcount.patch 'https://cgit.FreeBSD.org/src/patch/?id=a46b8546b1c8cafc529024aa87ce82ceb7bf84cb'
 cat /tmp/cuse-refcount.patch
 patch --dry-run -d /usr/src -p1 < /tmp/cuse-refcount.patch
 ```
+All three version lines were 15.1-RELEASE-p7. The exact newvers.sh output was not retained. Verify matching kernel sources and build configuration before rebuilding. If dry-run says `Reversed (or previously applied) patch detected! Assume -R?`, cancel with Ctrl+C; never reverse the fix.
 
-Inspect `/usr/src/sys/fs/cuse/cuse.c`, especially `cuse_client_open()`.
-The fix calls `cuse_client_free(pcc)` on two error paths. A failed dry
-run is not permission to force the patch. Ensure sources and build
-configuration match the running kernel; the following was tested with
-the stock amd64 kernel and separate CUSE module only.
+```sh
+sed -n '1535,1580p' /usr/src/sys/fs/cuse/cuse.c
+```
+Check both error paths in cuse_client_open() contain the added `cuse_client_free(pcc)` calls. If missing and the patch applies cleanly, use `sudo patch -b -d /usr/src -p1 < /tmp/cuse-refcount.patch` and inspect the diff. This was needed only on the first installation.
 
-``` sh
+```sh
+ls -l /boot/kernel/cuse.ko*
+sha256 /boot/kernel/cuse.ko
+```
+On the tested build, original SHA256: `da229ec182ed34a486a0bcd2c8885b8d2349e42cfe4274afefab67d4aae823e4`. Do not assume hashes apply to other builds. If backup does not exist, create it:
+
+```sh
 sudo cp -p /boot/kernel/cuse.ko /boot/kernel/cuse.ko.orig
-sudo patch -b -d /usr/src -p1 < /tmp/cuse-refcount.patch
+```
+Then build:
+
+```sh
 sudo make -C /usr/src/sys/modules/cuse
-file /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko
-sudo install -S -o root -g wheel -m 0555 \
- /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko /boot/kernel/cuse.ko
+file /boot/kernel/cuse.ko /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko
+sha256 /boot/kernel/cuse.ko /boot/kernel/cuse.ko.orig /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko
+```
+Expected rebuilt hash on both tested installations: `14c19879c7a24b0c77e3b048bd14f7053330bcfae432316875f7d9a4deecfd5b`. Both modules were ELF64 amd64 FreeBSD relocatable objects. Never overwrite an existing recovery backup blindly.
+
+```sh
+sudo install -S -o root -g wheel -m 0555 /usr/obj/usr/src/amd64.amd64/sys/modules/cuse/cuse.ko /boot/kernel/cuse.ko
 sha256 /boot/kernel/cuse.ko /boot/kernel/cuse.ko.orig
 sudo shutdown -r now
 ```
+After reboot:
 
-Do not overwrite an existing known-good backup. The object path may
-differ; verify it before installing. Keep a recovery boot option and
-backup. After reboot, load CUSE if needed. If rollback is necessary,
-restore the original module for the same kernel version and reboot.
-Updates may replace the patched module; never restore an old module into
-an incompatible kernel.
+```sh
+kldstat -v | grep -i cuse
+sudo kldload cuse
+kldstat -v | grep -i cuse
+```
+Load only if absent. Expected `/boot/kernel/cuse.ko`. Check hcsecd, sdpd and a2dp_source services; start any enabled service not running. Confirm restored key and local SDP record. Rollback (not tested): restore the matching original module and reboot. Reassess after kernel updates; never transplant a module across incompatible kernels.
 
-References: https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=296291 and
-https://cgit.freebsd.org/src/commit/?id=a46b8546b1c8cafc529024aa87ce82ceb7bf84cb
+## 6. Install the supervised virtual_oss service
 
-## 6. Permanent virtual_oss service
+Create `/usr/local/etc/rc.d/virtual_oss_bose` with the following command. The heredoc is quoted deliberately to preserve shell variables.
 
-Stop any foreground virtual_oss instance first. Create
-`/usr/local/etc/rc.d/virtual_oss_bose` as root:
-
-``` sh
+```sh
+sudo tee /usr/local/etc/rc.d/virtual_oss_bose >/dev/null <<'EOF'
 #!/bin/sh
 # PROVIDE: virtual_oss_bose
 # REQUIRE: a2dp_source
@@ -289,34 +321,41 @@ command_args="-R ${virtual_oss_bose_restart_delay} \
     -R /dev/null -P /dev/bluetooth/bose -d dsp.bose"
 required_modules="cuse"
 run_rc_command "$1"
+EOF
 ```
 
-``` sh
-sudo chmod 755 /usr/local/etc/rc.d/virtual_oss_bose
+```sh
+sudo chmod 0755 /usr/local/etc/rc.d/virtual_oss_bose
+sh -n /usr/local/etc/rc.d/virtual_oss_bose
+sudo service virtual_oss_bose onestart
+sudo service virtual_oss_bose onestatus
+pgrep -laf virtual_oss
+ls -l /dev/dsp.bose
+```
+Gate: supervisor and child running, device present. Stop playback and perform the following verified sequence:
+
+```sh
+l2control -a c0:3c:59:52:5b:24 Read_Channel_List
+sudo service virtual_oss_bose onestop
+pgrep -laf virtual_oss
+ls -l /dev/dsp.bose
 sudo sysrc virtual_oss_bose_enable=YES
 sudo service virtual_oss_bose start
-sudo service virtual_oss_bose status
-pgrep -laf virtual_oss
 ```
+Expect two OPEN PSM 25 channels before stop, no processes and No such file or directory after stop. `Waiting for PIDS` alone is not a hang. Enable only after these checks pass. Supervisor restarts failed children after five seconds. Do not add virtual_oss -B. The base virtual_oss service is not used.
 
-The supervisor restarts a failed child after five seconds. Test
-stop/start with playback stopped first. After the CUSE fix, stopping
-during playback was also tested successfully. A device node alone does
-not prove a Bluetooth connection.
+## 7. Start native PipeWire
 
-## 7. Configure PipeWire
+As desktop user in XFCE, check `echo "$XDG_RUNTIME_DIR"` and `ls -ld "$XDG_RUNTIME_DIR"`. Expected private directory owned by you, mode 0700; original path /tmp/xdg-runtime-1001. If unset, resolve session runtime setup first. Do not start PipeWire as root. Stop existing audio server instances before manual testing.
 
-Run the following as your desktop user. Check `echo "$XDG_RUNTIME_DIR"`;
-it must point to a usable private runtime directory. The original XFCE
-session provided it automatically.
-
-``` sh
+```sh
 mkdir -p ~/.config/pipewire/pipewire.conf.d
 ```
 
-Create `~/.config/pipewire/pipewire.conf.d/90-bose.conf`:
+Create `~/.config/pipewire/pipewire.conf.d/90-bose.conf` with the following command. The heredoc is quoted deliberately to preserve shell variables.
 
-``` ini
+```sh
+cat > ~/.config/pipewire/pipewire.conf.d/90-bose.conf <<'EOF'
 context.objects = [
     {
         factory = adapter
@@ -330,70 +369,66 @@ context.objects = [
         }
     }
 ]
+EOF
 ```
 
-Start `pipewire` in a foreground terminal. WirePlumber started
-automatically in the tested package configuration. Check `wpctl status`.
-Expect Bose, Realtek and HDMI sinks. The OSS monitor did not
-automatically discover dsp.bose, hence the explicit adapter.
+```sh
+pipewire
+```
+Keep it in a foreground terminal. In another terminal:
 
-``` sh
+```sh
+pgrep -laf "pipewire|wireplumber"
+wpctl status
 pw-play --target=bose --volume=0.1 /tmp/test.mp3
 ```
+Gate: WirePlumber starts automatically in tested package configuration; Bose, pcm0.play and pcm1.play nodes present; native playback audible. If WirePlumber is absent, inspect package configuration and logs before proceeding. Do not create a duplicate manual adapter when the drop-in is active. RTKit/BlueZ warnings were nonfatal in the original OSS setup.
 
-Use the node name rather than a changing numeric ID. `pw-top` can
-display graph errors and rates. Native PipeWire playback was clean in
-testing.
+## 8. Enable PulseAudio protocol compatibility, not its server
 
-## 8. PulseAudio compatibility
-
-Preserve any existing client configuration before editing. Add
-`autospawn = no` to `~/.config/pulse/client.conf` (create the directory
-if needed). Disable the original server's XDG startup:
-
-``` sh
+```sh
 mkdir -p ~/.config/pulse ~/.config/autostart
 ```
+If the PulseAudio package is installed, edit ~/.config/pulse/client.conf, preserving existing settings, to include `autospawn = no`. For a new empty file:
 
-Create `~/.config/autostart/pulseaudio.desktop`:
+```sh
+printf 'autospawn = no\n' > ~/.config/pulse/client.conf
+```
 
-``` ini
+Create `~/.config/autostart/pulseaudio.desktop` with the following command. The heredoc is quoted deliberately to preserve shell variables.
+
+```sh
+cat > ~/.config/autostart/pulseaudio.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Disable PulseAudio
 Hidden=true
+EOF
+```
+If an original PulseAudio server is running, run `pulseaudio --kill`. Verify `pgrep -x pulseaudio` returns no PID. Start the compatibility server in another terminal:
+
+```sh
+pipewire-pulse
 ```
 
-If an original PulseAudio server is running, stop it with
-`pulseaudio --kill`. Verify `pgrep -x pulseaudio` is empty. Start
-`pipewire-pulse` in another foreground terminal.
-
-``` sh
+```sh
 pactl info
 pactl list short sinks
 pactl set-default-sink bose
 ```
+Gate: Server Name is PulseAudio (on PipeWire ...), sinks bose, pcm0.play, pcm1.play. Test browser audio and switch to pcm0.play using pactl. SUSPENDED is normal when idle. Do not run both servers.
 
-Expected server name: `PulseAudio (on PipeWire 1.6.9)` (version may
-differ). Expected sink names: `bose`, `pcm0.play`, `pcm1.play`. Test
-browser playback. SUSPENDED is normal for idle sinks.
+## 9. Install automatic switching
 
-## 9. Automatic output switching
-
-Use the LOCAL controller address from `hccontrol read_bd_addr`, not the
-headset address. The tested controller address is shown below; replace
-it if necessary.
-
-``` sh
+```sh
 l2control -a c0:3c:59:52:5b:24 Read_Channel_List
 ```
+Use your LOCAL address. Compare headset on/off: two OPEN PSM 25 channels for bose indicated connected. Confirm the output format matches the script. Adapt LOCAL_BT and LOCAL_SINK before installation.
 
-Two OPEN channels with PSM 25 for bose indicated an active A2DP
-connection in this setup. Verify output with headphones on and off.
+Create `/usr/local/bin/bose-autoswitch` with the following command. The heredoc is quoted deliberately to preserve shell variables.
 
-Save the following as `bose-autoswitch`:
-
-``` sh
+```sh
+sudo tee /usr/local/bin/bose-autoswitch >/dev/null <<'EOF'
 #!/bin/sh
 LOCAL_BT="c0:3c:59:52:5b:24"
 BT_HOST="bose"
@@ -413,33 +448,34 @@ while :; do
                 DISCONNECTED) sink="$LOCAL_SINK" ;;
             esac
             if pactl set-default-sink "$sink"; then
-                printf '%s: %s -> %s\n' "$(date '+%H:%M:%S')" "$state" "$sink"
+                printf '%s: %s -> %s\n' \
+                    "$(date '+%H:%M:%S')" "$state" "$sink"
                 previous="$state"
             fi
         fi
     fi
     sleep "$INTERVAL"
 done
+EOF
 ```
 
-``` sh
-sh -n bose-autoswitch
-sudo install -o root -g wheel -m 0755 bose-autoswitch /usr/local/bin/bose-autoswitch
+```sh
+sudo chmod 0755 /usr/local/bin/bose-autoswitch
+sh -n /usr/local/bin/bose-autoswitch
 /usr/local/bin/bose-autoswitch
 ```
+Gate: logs CONNECTED -> bose and DISCONNECTED -> pcm0.play; active stream follows. In another terminal run `pw-play --volume=0.1 /tmp/test.mp3` without an explicit target; turn Bose off, wait for speaker playback, then turn it on again. Both directions were confirmed on the second installation. This heuristic has no debounce or server-restart recovery without a state change. Stop the foreground script before autostart testing.
 
-Test with music playing and toggle headset power. Existing browser
-streams followed the default sink in the tested WirePlumber
-configuration. This heuristic has no debounce and does not restore
-routing after a server restart unless the connection state changes;
-other applications may pin their own output.
+## 10. Configure XFCE autostart
 
-## 10. XFCE session startup
+```sh
+mkdir -p ~/.local/bin ~/.config/autostart
+```
 
-Create `~/.local/bin/audio-session-start` with the original tested
-script:
+Create `~/.local/bin/audio-session-start` with the following command. The heredoc is quoted deliberately to preserve shell variables.
 
-``` sh
+```sh
+cat > ~/.local/bin/audio-session-start <<'EOF'
 #!/bin/sh
 i=0
 while [ ! -c /dev/dsp.bose ] && [ "$i" -lt 30 ]; do
@@ -462,106 +498,91 @@ fi
 if ! pgrep -u "$(id -u)" -f '/usr/local/bin/bose-autoswitch' >/dev/null; then
     /usr/local/bin/bose-autoswitch &
 fi
+EOF
 ```
 
-Create the parent directory first (`mkdir -p ~/.local/bin`), then:
-
-``` sh
+```sh
 chmod +x ~/.local/bin/audio-session-start
 sh -n ~/.local/bin/audio-session-start
 ```
+Generate desktop entry with your actual absolute home path (the following heredoc deliberately expands HOME):
 
-Create `~/.config/autostart/audio-session.desktop`:
-
-``` ini
+```sh
+cat > ~/.config/autostart/audio-session.desktop <<EOF
 [Desktop Entry]
 Type=Application
 Name=PipeWire Bluetooth Audio
 Comment=Start PipeWire and Bose audio switching
-Exec=/home/ilya/.local/bin/audio-session-start
+Exec=$HOME/.local/bin/audio-session-start
 Terminal=false
 StartupNotify=false
+EOF
 ```
+Stop manually started user processes before testing startup, or reboot. The tested script waits up to 30 seconds for dsp.bose, starts PipeWire, pipewire-pulse and autoswitch. It checks process existence rather than readiness, has no locking or logout cleanup, and aborts all audio startup if dsp.bose is absent. Cold boot with headphones off remains a required test.
 
-Replace the absolute home path with yours. The original reboot
-succeeded. Known limitations: the script aborts all audio startup if
-dsp.bose is absent after 30 seconds; process existence is not a
-readiness check; no explicit logout cleanup or locking is implemented.
-Test cold boot with headphones off. Do not assume this script is a
-general-purpose session supervisor.
+```sh
+sudo shutdown -r now
+```
+After login:
 
-## 11. Keyboard shortcuts and panel
+```sh
+sudo service a2dp_source status
+sudo service virtual_oss_bose status
+pgrep -laf "pipewire|wireplumber|bose-autoswitch"
+wpctl status
+pactl info
+pactl list short sinks
+```
+Gate: all services and user processes running, no standalone PulseAudio daemon, correct outputs and automatic switching.
 
-XFCE Settings \> Keyboard \> Application Shortcuts. Add each command and
-press the corresponding physical media key (XF86AudioRaiseVolume,
-XF86AudioLowerVolume, XF86AudioMute where recognized).
+## 11. Keyboard shortcuts and XFCE panel
 
-  Action        Command
-  ------------- ----------------------------------------------------
-  Volume up     `wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+`
-  Volume down   `wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-`
-  Mute toggle   `wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle`
+In XFCE Settings > Keyboard > Application Shortcuts, add these commands individually and press the appropriate media key:
 
-`wpctl get-volume @DEFAULT_AUDIO_SINK@` displays current volume. The
-commands were tested in the terminal. The 100% cap prevents
-amplification beyond unity on volume-up. Physical Fn combinations vary
-by model.
+```sh
+wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+wpctl get-volume @DEFAULT_AUDIO_SINK@
+```
+First three commands correspond to Volume Up, Volume Down and Mute. Last command is a diagnostic. Test on both outputs. Install panel plugin only now:
 
-Install `xfce4-pulseaudio-plugin` if not installed. Right-click panel \>
-Panel \> Add New Items \> PulseAudio Plugin. It uses pipewire-pulse. If
-the plugin handles media keys itself, disable its shortcut handling or
-remove duplicate XFCE shortcuts to avoid double adjustments. Final
-keyboard bindings and plugin behavior should be checked on the new
-installation.
+```sh
+sudo pkg install -n xfce4-pulseaudio-plugin
+sudo pkg install xfce4-pulseaudio-plugin
+```
+Inspect dry-run dependencies for PulseAudio. Right-click panel > Panel > Add New Items > PulseAudio Plugin. Disable duplicate multimedia-key handling if both plugin and shortcuts respond. Commands were tested in terminal; physical bindings and plugin require verification.
 
-## 12. Experiments and troubleshooting
+## 12. File inventory
 
--   Bluetooth: `sudo hcidump -i ubt0hci -t -x` shows SDP, L2CAP and
-    AVDTP traffic. Captures can contain link keys; redact before
-    sharing.
--   SDP: remote sink search `sudo sdpcontrol -a bose search 0x110b`;
-    local source search `sudo sdpcontrol -l search 0x110d`.
--   OSS: `cat /dev/sndstat`, `ls -l /dev/dsp.bose`,
-    `pgrep -laf virtual_oss`.
--   PipeWire: `wpctl status`, `pw-top`, `pactl info`,
-    `pactl list short sinks`, `pactl list short sink-inputs`.
--   Logs: `grep virtual_oss_bose /var/log/messages`.
--   Original experiments compared 44.1/48 kHz and 4/10/20/40 ms
-    virtual_oss buffers. The final choice was 48 kHz / 40 ms. Direct OSS
-    was clean; native PulseAudio module-oss introduced occasional
-    interruptions even with larger buffers. PipeWire was the successful
-    replacement.
--   Do not apply process-wide realtime priority with `rtprio` to
-    PulseAudio: this caused an XFCE freeze during testing.
--   If experimenting with the original PulseAudio server, stop
-    pipewire-pulse first; never run both on the same socket. Restore the
-    final configuration afterwards.
+| Path | Owner / mode / purpose |
+|---|---|
+| /etc/bluetooth/hosts | root; remote alias |
+| /etc/bluetooth/hcsecd.conf | root; explicit Bose authentication configuration |
+| /var/db/hcsecd.keys | private pairing state; do not publish |
+| /etc/rc.conf | root; hcsecd, sdpd, a2dp_source, virtual_oss_bose enabled |
+| /usr/local/src/a2dp_source/a2dp_source.c | root; helper source |
+| /usr/local/sbin/a2dp_source | root:wheel 0755 |
+| /usr/local/etc/rc.d/a2dp_source | root 0755 |
+| /usr/local/etc/rc.d/virtual_oss_bose | root 0755 |
+| /usr/local/bin/bose-autoswitch | root:wheel 0755 |
+| ~/.config/pipewire/pipewire.conf.d/90-bose.conf | user; explicit OSS adapter |
+| ~/.config/pulse/client.conf | user; disable server autospawn if installed |
+| ~/.config/autostart/pulseaudio.desktop | user; mask vendor autostart |
+| ~/.local/bin/audio-session-start | user; executable |
+| ~/.config/autostart/audio-session.desktop | user; absolute Exec path |
+| /boot/kernel/cuse.ko and .orig | conditional kernel fix and backup |
 
-## 13. Fresh-install acceptance checklist
+## 13. Acceptance and troubleshooting
 
--   [ ] Packages installed; versions recorded.
--   [ ] Headset paired from scratch and encrypted connection verified.
--   [ ] Local SDP Source and remote SDP Sink verified.
--   [ ] Direct OSS playback works.
--   [ ] CUSE fix already present or safely applied if required.
--   [ ] RC services start and stop correctly.
--   [ ] PipeWire detects all three outputs.
--   [ ] Native and browser playback work without interruptions.
--   [ ] Headset power cycle reconnects and switches active streams.
--   [ ] Cold boot with headset on and off works.
--   [ ] XFCE media keys and panel volume control work without
-    duplication.
--   [ ] Logout/login and reboot tested.
+- [x] Fresh legacy PIN pairing and key restoration verified; encryption not established.
+- [x] Direct OSS playback works; idle stop/start leaves no stuck processes.
+- [x] Native PipeWire playback and PulseAudio compatibility verified; browser playback verified on first installation.
+- [x] Headset on/off switches active streams both directions.
+- [x] Reboot and XFCE autostart reported working.
+- [ ] Separate cold boot with headset off and logout/login tests.
+- [ ] Volume and mute keys work once per press; panel shows correct output.
 
-## 14. Backup before reinstalling
+Use `pw-top`, `pactl list short sink-inputs`, `grep virtual_oss_bose /var/log/messages`, `cat /dev/sndstat`, and the SDP/L2CAP commands above to isolate failures. Original experiments: 44.1/48 kHz, 4/10/20/40 ms buffers; 48 kHz / 40 ms selected. Native PulseAudio module-oss produced occasional interruptions; PipeWire resolved observed glitches. Do not use process-wide rtprio on PulseAudio: it froze XFCE. Save the sources, scripts, configuration and patch outside the machine before reinstalling. Never reuse kernel modules across incompatible versions.
 
-Keep this runbook, helper C source, the two RC scripts, autoswitch
-script, `/etc/bluetooth/hosts`, relevant `/etc/rc.conf` settings,
-PipeWire drop-in, PulseAudio client configuration, XDG desktop entries
-and session script. Save the CUSE patch separately if needed. Do not
-reuse kernel binaries across versions or publish Bluetooth link keys.
-
-The previous installation successfully rebooted into working audio. This
-expanded runbook includes the previously missing package list and full
-custom scripts, but fresh pairing, clean-install package dependencies
-and the entire sequence on a new image remain to be verified.
+**Remaining gaps:** second-install stop with active playback, explicit supervisor child-failure test, cold boot with Bose off, logout/login, and physical media-key/panel tests were not separately confirmed. Final reboot success was reported without individual process logs. The home directory was retained, so this is not proof that every file-creation command was rerun on an empty home. The exact tested autoswitch requires pactl; a wpctl-only alternative is not validated. The sequence groups permanent SDP setup before the direct test for convenience; the second installation used the foreground helper until after rebuilding CUSE. No claim is made that this reordered sequence was executed verbatim.
