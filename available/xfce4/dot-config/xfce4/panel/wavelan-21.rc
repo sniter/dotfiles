@@ -1,7 +1,7 @@
 Interface=wlan0
-Autohide=false
+Autohide=true
 AutohideMissing=false
 SignalColors=true
 ShowIcon=true
-ShowBar=true
+ShowBar=false
 

@@ -6,7 +6,7 @@
     <property name="screen0" type="empty">
       <property name="monitoreDP-1" type="empty">
         <property name="workspace0" type="empty">
-          <property name="last-image" type="string" value="/home/ilya/Pictures/wallhaven-42odmx.jpg"/>
+          <property name="last-image" type="string" value="/home/ilya/Pictures/10-13.jpg"/>
           <property name="image-style" type="int" value="5"/>
           <property name="color-style" type="int" value="3"/>
         </property>
