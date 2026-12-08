@@ -14,7 +14,7 @@
     </property>
   </property>
   <property name="last" type="empty">
-    <property name="window-width" type="int" value="640"/>
-    <property name="window-height" type="int" value="562"/>
+    <property name="window-width" type="int" value="668"/>
+    <property name="window-height" type="int" value="584"/>
   </property>
 </channel>

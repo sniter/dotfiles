@@ -4,6 +4,8 @@
   <property name="log-max-size-enabled" type="bool" value="true"/>
   <property name="applications" type="empty">
     <property name="known_applications" type="array">
+      <value type="string" value="firefox"/>
+      <value type="string" value="librewolf"/>
       <value type="string" value="org.xfce.Thunar"/>
       <value type="string" value="Xfce volume control"/>
       <value type="string" value="xfce4-power-manager"/>

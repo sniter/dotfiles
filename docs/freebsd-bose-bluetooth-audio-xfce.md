@@ -19,7 +19,7 @@ uname -m
 sudo pkg update
 sudo pkg install pipewire wireplumber pipewire-spa-oss-ng
 sudo pkg install ffmpeg
-sudo pkg install virtual_oss_bluetooth
+sudo pkg install virtual_oss_bluetooth iwmbt-firmware
 # Required backend: /usr/local/lib/virtual_oss/voss_bt.so
 command -v pactl
 command -v pipewire-pulse

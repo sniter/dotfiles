@@ -45,6 +45,11 @@
         <value type="int" value="14"/>
         <value type="int" value="15"/>
         <value type="int" value="16"/>
+        <value type="int" value="22"/>
+        <value type="int" value="29"/>
+        <value type="int" value="26"/>
+        <value type="int" value="23"/>
+        <value type="int" value="25"/>
         <value type="int" value="17"/>
         <value type="int" value="18"/>
       </property>
@@ -132,7 +137,28 @@
     <property name="plugin-28" type="string" value="separator"/>
     <property name="plugin-20" type="string" value="pulseaudio">
       <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
-      <property name="known-players" type="string" value="Brave"/>
+      <property name="known-players" type="string" value="Brave;firefox;librewolf;tor-browser"/>
     </property>
+    <property name="plugin-22" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="17964670181.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-23" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="17964778061.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-25" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="17964784372.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-26" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="17965518641.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-29" type="string" value="separator"/>
   </property>
 </channel>

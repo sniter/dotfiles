@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tor Browser
+GenericName=Web Browser
+Comment=Tor Browser is +1 for privacy and −1 for mass surveillance
+Categories=Network;WebBrowser;Security;
+Exec=/usr/local/lib/tor-browser/tor-browser
+Icon=/usr/local/lib/tor-browser/browser/chrome/icons/default/default128.png
+StartupWMClass=Tor Browser
+X-XFCE-Source=file:///usr/local/share/applications/tor-browser.desktop
