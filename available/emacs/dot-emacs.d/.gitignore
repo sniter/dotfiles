@@ -18,6 +18,7 @@ tramp
 /url/
 org-roam.db
 history
+session.*
 
 # Org-mode
 .org-id-locations
